@@ -1,0 +1,42 @@
+Problems in the original withdraw handler, most dangerous first.
+
+1. No validation on amount in the request Body, dont ever rely on the client, I have used Zod for this .
+
+2. Read-check-write race:- 
+   What goes wrong: the balance is read, checked, then overwritten with $set using the value read earlier.
+   Scenario: 10 parallel withdrawals of 1000 against a balance of 1000 all pass the check, all set the balance to 0,
+   and all pay out. 10000 is paid from a 1000 wallet.
+   the fix is one conditional atomic update, { userId, balance: { $gte: amount } } with $inc: { balance: -amount },
+   and check that it matched.
+   Here in this code part:- 
+   ```
+   const wallet = await Wallets.findOne({ userId: userId });      //  read
+   if (wallet.balance >= amount) {                                 // check
+   const newBalance = wallet.balance - amount;
+   await Wallets.updateOne(
+    { userId: userId },
+    { $set: { balance: newBalance } }                           //  write
+   );
+
+   ```
+
+3. No idempotency, and the app retries on timeout:- 
+   The debit succeeds, the slow history query makes the request time out, the app retries,
+   and the user is debited and paid twice.
+   FOr this the app needs to  send an Idempotency-Key and the Backend stores it either in Db or in redis and give an idempotent response. 
+
+4. Created payment once and forget it and also failer not handled:- 
+   I used queuing mechanism to queue the payment request 
+   and if any thing happens then revert back.
+
+5. userId comes from the request body:-
+   the userid must always come from the authenticated middleware or some authenticated token provided by the system.
+
+6. Writes are not atomic :- 
+   There were NO Transactions , the db calls should be using transaction so it should be an atomic operation as the db locks the rows.
+
+7. Unindexed queries:- 
+   As provided that "Wallets has ~2M documents, Ledger has ~40M documents and only a default _id index" therefore the queries should use the indexed fields
+
+8. Money stored as floats:- 
+   money shouldbe stored as float as it will later make the comparisions with rounded values or in general calculations worse. we should be storing it in the smallest possible currency i.e paisa.

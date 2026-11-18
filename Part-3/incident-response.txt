@@ -1,0 +1,35 @@
+-- Payout day, 9pm. Withdraw p95 went from 300ms to 11s. Support: "money debited but not received".
+First 30 minutes. --
+
+First Few mins->  get the picture
+- Gateway dashboard: payout success rate, 429 (rate limit) and 5xx counts, gateway latency,
+  payouts stuck in processing, webhook delivery failures.
+- Atlas: Real-Time Performance Panel; CPU, Disk IOPS, Query Targeting, Operation Execution Time,
+  Connections, Replications.
+
+After->  stop the bleeding, before the root cause is known
+- Gateway rate limiting: if 429s/5xx are up, payouts fail while we keep debiting. Pause withdrawals with a
+  feature flag (return 503 "withdrawals paused"). Ask the gateway to raise the limit.
+- Indexes on the busiest collections: check for collection scans on ledger.
+- DB replicas: if replication lag is low, send read-only queries to secondaries to take load off the primary.
+- Connection pool: if app connections sit at maxPoolSize and Atlas CPU has headroom , raise
+  maxPoolSize. If the DB is the bottleneck, don't: more connections make it slower.
+- Queue: if payouts go through a queue, check queue depth and worker lag. Add workers only if the gateway
+  is healthy and there is pool headroom.
+
+PREPARE THE AFFECTED CUSTOMERS REPORT->
+- The 'gateway error' log line has no userId, so logs alone can't say who is affected. Reconcile data:
+  1. Ledger withdrawals since the latency started:
+       db.ledger.find({ type: 'withdrawal', createdAt: { $gte: ISODate('<start>') } })
+  2. Gateway payout export for the same window.
+  3. Match on bank account + amount + time (within ~1 min). Unmatched ledger rows = debited, not paid.
+  4. Same user, same amount within a minute = duplicate debit from app retries.
+- Give support the list. Fix each case from the reconciled data.
+
+What I would not do, and why -> 
+- Refund everyone who complains
+- Re-send failed payouts by hand or replay requests: assuming the system has no idempotency, so that can pay twice.
+- Restart all app servers: requests in flight die between the debit and the payout, creating more complaints
+- Add app servers when the DB is the bottleneck: more connections, more load.
+- Deploy the full rewrite tonight: only small, flag-based changes, one at a time, watching metrics for
+  ~5 min after each.

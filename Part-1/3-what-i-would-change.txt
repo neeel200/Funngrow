@@ -1,0 +1,20 @@
+What I would change in the overall design
+
+1. Circuit breaker around the payment gateway:- 
+   Wrap gateway calls in a circuit breaker. It opens after repeated timeouts 
+   and after a cooldown lets one test call through before closing again.
+   While it is open, the worker stops calling the gateway and leaves withdrawals pending, so a gateway
+   outage does not become a retry storm.
+   An open breaker is never a reason to fail or refund a withdrawal: the gateway has not rejected anything.
+
+2. Service layer with DTOs:- 
+   The route handler only turns the HTTP request into a DTO (userId, amount, idempotencyKey) and maps the
+   result or error back to an HTTP response.
+   WithdrawalService.withdraw(dto) holds the business rules and returns a result DTO. It never sees req/res,
+   so it is easy to test and the worker or an admin tool can reuse it.
+
+3. Repository layer:- 
+   All MongoDB queries live in repositories: WalletRepository.debitIfSufficient(userId, amount, session),
+   WithdrawalRepository.insertPending / markSubmitted / markFailed, LedgerRepository.append.
+   The atomic conditional updates are written once instead of in every caller, the service passes a session
+   to run them in one transaction, and tests can mock them.

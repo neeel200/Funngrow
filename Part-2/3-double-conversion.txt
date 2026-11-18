@@ -1,0 +1,20 @@
+How the design prevents converting the same points twice under concurrent requests:- 
+- Idempotency and transactions . 
+
+1. Atomic conditional debit (stops the race)
+   Every conversion runs in one MongoDB transaction that debits pointsAccounts with a single conditional update:
+     { userId, balance: { $gte: points } }  with  $inc: { balance: -points }
+   The check and the debit are one operation, so there is no gap between reading the balance and writing it.
+   Two concurrent conversions both write the same pointsAccounts document, so MongoDB raises a write conflict.
+   One commits, and withTransaction retries the other against the committed balance. If the points are already
+   spent, the update matches nothing and the transaction aborts, wallet credit included.
+   Each lot used is reduced with the same kind of guard:
+     { _id, remaining: { $gte: take } }  with  $inc: { remaining: -take, converted: take }
+
+2. Idempotency key (stops retries)
+   The app sends one idempotency key per conversion and reuses it on every retry. A unique index on
+   { userId, idempotencyKey } (on the conversion's wallet ledger entry) makes a retry fail with a duplicate key
+   error inside the transaction, and the API returns the first result instead of converting again.
+
+The expiry job debits through the same pointsAccounts document and lot guards, so a conversion that races
+an expiry of the same lot is resolved the same way.
